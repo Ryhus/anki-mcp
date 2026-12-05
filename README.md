@@ -52,14 +52,16 @@ an exact published version, for example `@0.1.0`.
 
 ## Study with your assistant
 
-With `ANKI_API_MODE=v1` and compatible AnkiConnect, open a deck in Anki Desktop
-and click **Study Now**. In your MCP client, ask:
+With `ANKI_API_MODE=v1` and compatible AnkiConnect, keep Anki Desktop open.
+In your MCP client, ask:
 
-> Quiz me on the current Anki card. Wait for my answer, then reveal it in
+> Start reviewing my Languages::German deck. Wait for my answer, then reveal it in
 > Anki. Apply a rating only when I choose one, then move to the next card.
 
-The assistant can read the current side, press **Show Answer**, and submit one
-of the ratings Anki offers. Anki controls the queue and saves reviews as usual.
+The assistant can start a deck by its full name, read the current side, press
+**Show Answer**, and submit one of the ratings Anki offers. Anki controls the
+queue and saves reviews as usual. If you're already studying, ask to continue
+the current review or exit it in Anki before starting another deck.
 Keep Anki visible for cards with images, audio, or interactive templates; the
 chat receives plain text, not the review screen. If you advance a card manually,
 have the assistant read the current state again before continuing.

@@ -11,6 +11,7 @@ export type ReviewRating = (typeof v1CardRatings)[number];
 const getMethod = "reviewer.get";
 const showMethod = "reviewer.showAnswer";
 const answerMethod = "reviewer.answer";
+const navigateMethod = "application.navigate";
 const stateSchema = z.discriminatedUnion("active", [
   z.object({
     source: z.literal("reviewer"), active: z.literal(false), side: z.literal("none"),
@@ -50,6 +51,30 @@ export async function readReviewer(ctx: V1AdapterContext) {
 }
 
 export type ReviewerState = Awaited<ReturnType<typeof readReviewer>>;
+
+/** Resolve the requested deck without fuzzy matches or accidentally creating it. */
+export async function resolveReviewDeck(ctx: V1AdapterContext, name: string) {
+  const method = "decks.get";
+  try {
+    const deck = await ctx.request(method, { deck: { name } }, v1EntitySummarySchema);
+    if (deck.name === name) return deck;
+  } catch (error) {
+    if (!(error instanceof AnkiV1Error) || error.code !== 1001) throw error;
+  }
+  throw new Error(`No deck matched the full name "${name}". Use list-decks to find the exact name.`);
+}
+
+/** Enter native review by stable deck ID and wait for the UI operation, not just admission. */
+export async function navigateToReview(ctx: V1AdapterContext, deckId: number) {
+  try {
+    const operationId = await acceptV1Operation(ctx, navigateMethod, { view: "review", deck: { id: String(deckId) } });
+    const ack = await waitForV1Operation(ctx, navigateMethod, operationId, ackSchema);
+    if (!ack.changed) throw invalidAnkiV1Response(navigateMethod);
+  } catch (error) {
+    const reason = error instanceof AnkiV1Error ? `${error.message} ` : "";
+    throw new Error(`${reason}Could not confirm opening the deck in Anki. Check the current reviewer state or Anki's window before trying again.`, { cause: error });
+  }
+}
 
 export async function revealReviewerAnswer(ctx: V1AdapterContext, stateToken: string) {
   const result = await ctx.request(showMethod, { stateToken }, ackSchema);

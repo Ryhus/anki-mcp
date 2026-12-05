@@ -24,7 +24,7 @@ const EXPECTED_TOOLS = [
   "move-cards-to-deck", "delete-deck-and-cards", "search-cards",
   "get-card-details", "get-card-preview", "get-card-review-history", "predict-card-intervals", "get-card-due-status", "set-card-suspension",
   "set-card-flag", "reschedule-cards", "reset-cards-to-new",
-  "start-card-relearning", "get-reviewer-state", "show-review-answer", "answer-review-card",
+  "start-card-relearning", "start-deck-review", "get-reviewer-state", "show-review-answer", "answer-review-card",
   "list-note-types", "get-note-type-schema",
   "get-note-type-design", "clone-note-type", "create-note-type", "rename-note-type",
   "set-note-type-sort-field", "delete-unused-note-type",

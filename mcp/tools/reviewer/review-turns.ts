@@ -27,20 +27,30 @@ export class ReviewTurns {
 
   async act<T>(input: { cardId: number; reviewToken: string }, side: ReviewSide,
     rating: ReviewRating | undefined, run: (turn: Turn) => Promise<T>): Promise<T> {
+    return this.#exclusive(async () => {
+      const turn = this.#turns.get(input.reviewToken);
+      if (!turn || turn.cardId !== input.cardId || turn.side !== side || turn.expiresAt <= performance.now()) {
+        throw new Error(`The ${side}-side review token is stale, already used, or belongs to a different card. Read the current reviewer state first.`);
+      }
+      if (rating !== undefined && !turn.ratings.includes(rating)) {
+        throw new Error("That rating was not offered by Anki. Use one of the returned answer options.");
+      }
+      this.#turns.clear();
+      return run(turn);
+    });
+  }
+
+  /** Serialize navigation with ratings/reveals and invalidate turns only when navigating. */
+  async start<T>(run: (invalidateTurns: () => void) => Promise<T>): Promise<T> {
+    return this.#exclusive(() => run(() => this.#turns.clear()));
+  }
+
+  async #exclusive<T>(run: () => Promise<T>): Promise<T> {
     if (this.#acting) throw new Error("Another reviewer action is in progress. Wait for it to finish.");
-    const turn = this.#turns.get(input.reviewToken);
-    if (!turn || turn.cardId !== input.cardId || turn.side !== side || turn.expiresAt <= performance.now()) {
-      throw new Error(`The ${side}-side review token is stale, already used, or belongs to a different card. Read the current reviewer state first.`);
-    }
-    if (rating !== undefined && !turn.ratings.includes(rating)) {
-      throw new Error("That rating was not offered by Anki. Use one of the returned answer options.");
-    }
-    // Claim before any await. Discard other previews of this turn, even if the
-    // action's outcome cannot be confirmed.
-    this.#turns.clear();
+    // Claim before any await; no second action can reuse a turn in flight.
     this.#acting = true;
     try {
-      return await run(turn);
+      return await run();
     } finally {
       this.#acting = false;
     }

@@ -1,6 +1,7 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import {
-  openReviewer, readReviewer, recordReviewerRating, requireReviewerV1, revealReviewerAnswer,
+  navigateToReview, openReviewer, readReviewer, recordReviewerRating, requireReviewerV1, resolveReviewDeck, revealReviewerAnswer,
   type ReviewerState,
 } from "../../../anki-api/v1/anki-v1-reviewer-client.js";
 import { cardPredictionAnswerSchema, v1CardRatings } from "../../../anki-api/v1/anki-v1-scheduling-client.js";
@@ -8,6 +9,7 @@ import {
   NON_IDEMPOTENT_ADDITIVE_TOOL_ANNOTATIONS, NON_IDEMPOTENT_DESTRUCTIVE_TOOL_ANNOTATIONS, READ_ONLY_TOOL_ANNOTATIONS,
 } from "../../utils/tool-annotations.js";
 import { createToolResult } from "../../utils/tool-result.js";
+import { deckIdSchema, deckNameSchema } from "../decks/shared-schemas.js";
 import { ReviewTurns } from "./review-turns.js";
 import { extractReviewerText } from "./reviewer-text.js";
 
@@ -29,10 +31,25 @@ const turnInputSchema = z.strictObject({
 const ratingInputSchema = turnInputSchema.extend({
   rating: z.enum(v1CardRatings).describe("The rating explicitly chosen or authorized by the user; must be offered by Anki."),
 });
+const startDeckReviewInputSchema = z.strictObject({ deckName: deckNameSchema });
+const reviewerReadAttempts = 8;
+const reviewerReadDelayMs = 150;
+
+export const startDeckReviewConfig = {
+  title: "Start reviewing an Anki deck",
+  description: "Start native review of a deck by exact full name, like clicking Study Now. Anki chooses the first available card, including eligible cards in child decks. Returns the question and its review token, or reports that no card appeared. Does not grade, rebuild a filtered deck, or switch an active review; ask the user to exit it first. Requires AnkiConnect v1.",
+  inputSchema: startDeckReviewInputSchema,
+  outputSchema: z.object({
+    deck: z.object({ id: deckIdSchema, name: z.string() }),
+    status: z.enum(["started", "no-card"]),
+    reviewer: stateOutputSchema.nullable().describe("First question when verified; null if no review card appeared."),
+  }),
+  annotations: NON_IDEMPOTENT_ADDITIVE_TOOL_ANNOTATIONS,
+};
 
 export const getReviewerStateConfig = {
   title: "Get current Anki review card",
-  description: "Reads the active Reviewer in Anki Desktop without starting a session or changing it. Returns only the side currently shown; rating choices are available on the answer side. If inactive, have the user start reviewing a deck in Anki. Requires AnkiConnect v1.",
+  description: "Reads the active Reviewer in Anki Desktop without starting a session or changing it. Returns only the side currently shown; rating choices are available on the answer side. If inactive, use start-deck-review when the user asks to start a deck. Requires AnkiConnect v1.",
   inputSchema: z.strictObject({}),
   outputSchema: stateOutputSchema,
   annotations: READ_ONLY_TOOL_ANNOTATIONS,
@@ -40,7 +57,7 @@ export const getReviewerStateConfig = {
 
 export const showReviewAnswerConfig = {
   title: "Show the current review answer",
-  description: "Reveal the answer in Anki Desktop, like Show Answer. Use the question-side token from get-reviewer-state after the user responds or asks to reveal. Returns the answer-side token and Anki's available ratings. Does not grade the card. Requires AnkiConnect v1.",
+  description: "Reveal the answer in Anki Desktop, like Show Answer. Use the question-side token from start-deck-review or get-reviewer-state after the user responds or asks to reveal. Returns the answer-side token and Anki's available ratings. Does not grade the card. Requires AnkiConnect v1.",
   inputSchema: turnInputSchema,
   outputSchema: stateOutputSchema,
   annotations: NON_IDEMPOTENT_ADDITIVE_TOOL_ANNOTATIONS,
@@ -58,21 +75,62 @@ export const answerReviewCardConfig = {
   annotations: NON_IDEMPOTENT_DESTRUCTIVE_TOOL_ANNOTATIONS,
 };
 
-function reviewerResult(turns: ReviewTurns, session: string, state: ReviewerState) {
+function reviewerSnapshot(turns: ReviewTurns, session: string, state: ReviewerState): z.infer<typeof stateOutputSchema> {
   const { active, side } = state;
   const card = state.active ? { cardId: state.card.id, noteId: state.card.noteId, deckName: state.card.deck.name } : null;
   if (!state.active || side === "none") {
-    const message = active ? "Anki is between review sides. Read the reviewer state again when the next side appears."
-      : "No active review card. Start or resume studying a deck in Anki Desktop.";
-    return createToolResult(message, { active, side, card, text: null, textTruncated: false, answers: [], reviewToken: null });
+    return { active, side, card, text: null, textTruncated: false, answers: [], reviewToken: null };
   }
   const html = side === "question" ? state.rendered.questionHtml : state.rendered.answerHtml;
   const answers = side === "answer" ? state.answers : [];
   const reviewToken = turns.issue({
     session, cardId: state.card.id, side, stateToken: state.stateToken, ratings: answers.map(({ rating }) => rating),
   });
-  return createToolResult(`Read the ${side} side of the current Anki review card.`, {
+  return {
     active, side, card, ...extractReviewerText(html), answers, reviewToken,
+  };
+}
+
+function reviewerResult(turns: ReviewTurns, session: string, state: ReviewerState) {
+  const message = !state.active ? "No active review card. Use start-deck-review or start studying in Anki Desktop."
+    : state.side === "none" ? "Anki is between review sides. Read the reviewer state again when the next side appears."
+    : `Read the ${state.side} side of the current Anki review card.`;
+  return createToolResult(message, reviewerSnapshot(turns, session, state));
+}
+
+export async function startDeckReview(turns: ReviewTurns, { deckName }: z.infer<typeof startDeckReviewInputSchema>) {
+  requireReviewerV1();
+  return turns.start(async (invalidateTurns) => {
+    const ctx = await openReviewer();
+    const deck = await resolveReviewDeck(ctx, deckName);
+    // AnkiConnect's navigate method cannot take an expected reviewer state.
+    // Check immediately before the single navigation and verify the result.
+    if ((await readReviewer(ctx)).active) {
+      throw new Error("Anki is already reviewing a card. Finish or exit the current review in Anki Desktop before starting another deck.");
+    }
+    invalidateTurns();
+    await navigateToReview(ctx, deck.id);
+    for (let attempt = 0; attempt < reviewerReadAttempts; attempt++) {
+      if (attempt > 0) await delay(reviewerReadDelayMs);
+      let state: ReviewerState;
+      try {
+        state = await readReviewer(ctx);
+      } catch (error) {
+        throw new Error("Anki acknowledged navigation, but the reviewer state could not be verified. Inspect Anki or use get-reviewer-state; do not start the deck again blindly.", { cause: error });
+      }
+      if (!state.active || state.side === "none") continue;
+      const currentDeck = state.card.deck;
+      const inDeck = currentDeck.id === deck.id ? currentDeck.name === deck.name : currentDeck.name.startsWith(`${deck.name}::`);
+      if (!inDeck || state.side !== "question") {
+        throw new Error("The reviewer changed while opening the deck. Use get-reviewer-state before continuing.");
+      }
+      return createToolResult(`Started review of "${deck.name}" in Anki.`, {
+        deck, status: "started", reviewer: reviewerSnapshot(turns, ctx.session, state),
+      });
+    }
+    return createToolResult(`Anki opened "${deck.name}", but no question appeared. It may have no cards to study right now. Check Anki or use get-reviewer-state.`, {
+      deck, status: "no-card", reviewer: null,
+    });
   });
 }
 

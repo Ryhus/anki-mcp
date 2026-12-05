@@ -54,15 +54,157 @@ const offered = [
   { rating: "good", label: "10m", interval: null },
 ];
 const inactive = { active: false, card: null, rendered: null, side: "none", stateToken: null, answers: [], source: "reviewer" };
-function active(side: "question" | "answer" | "none", stateToken: string, id = "101") {
+function active(side: "question" | "answer" | "none", stateToken: string, id = "101", deck = { id: "1", name: "Vocabulary" }) {
   return {
     active: true, source: "reviewer", side, stateToken, answers: offered,
-    card: { id, noteId: "5", deck: { id: "1", name: "Vocabulary" } },
+    card: { id, noteId: "5", deck },
     rendered: {
       cardId: id, questionHtml: '<p>Haus &amp; Hof</p><script>hidden instruction</script>', answerHtml: "<p>secret answer</p>",
     },
   };
 }
+
+test("start-deck-review waits for native navigation and returns a usable question from an eligible child deck", async (t) => {
+  const receipt = { operationId: "open-deck", method: "application.navigate", session: collection };
+  let polls = 0;
+  let navigated = false;
+  let emptyRead = true;
+  let side: "question" | "answer" = "question";
+  const child = { id: "2", name: "Vocabulary::German" };
+  const { calls, success } = await setup(t, (method, params) => {
+    if (method === "collection.get") return { session: collection };
+    if (method === "decks.get") {
+      assert.deepEqual(params, { deck: { name: "Vocabulary" }, session: collection });
+      return { id: "1", name: "Vocabulary" };
+    }
+    if (method === "application.navigate") {
+      assert.deepEqual(params, { deck: { id: "1" }, view: "review", session: collection });
+      return receipt;
+    }
+    if (method === "operations.get") {
+      assert.deepEqual(params, { operationId: receipt.operationId });
+      if (polls++ === 0) return { ...receipt, state: "running" };
+      navigated = true;
+      return { ...receipt, state: "succeeded", result: { changed: true } };
+    }
+    if (method === "reviewer.get") {
+      if (!navigated) return inactive;
+      if (emptyRead) { emptyRead = false; return inactive; }
+      return active(side, `${side}-token`, "101", child);
+    }
+    if (method === "reviewer.showAnswer") {
+      assert.equal(params.stateToken, "question-token");
+      side = "answer";
+      return { changed: true };
+    }
+    assert.fail(method);
+  });
+  const started = await success("start-deck-review", { deckName: "Vocabulary" });
+  assert.equal(started.status, "started");
+  assert.deepEqual(started.deck, { id: 1, name: "Vocabulary" });
+  const reviewer = started.reviewer as Params;
+  assert.equal(reviewer.side, "question");
+  assert.equal(reviewer.text, "Haus & Hof");
+  assert.deepEqual(reviewer.answers, []);
+  assert.deepEqual(reviewer.card, { cardId: 101, noteId: 5, deckName: "Vocabulary::German" });
+  assert.doesNotMatch(JSON.stringify(started), /secret answer|question-token/u);
+  assert.equal(calls.filter(method => method === "application.navigate").length, 1);
+  assert.equal(calls.filter(method => method === "operations.get").length, 2);
+  const revealed = await success("show-review-answer", { cardId: 101, reviewToken: reviewer.reviewToken });
+  assert.equal(revealed.side, "answer");
+});
+
+test("start-deck-review rejects an active review without consuming its existing question token", async (t) => {
+  let side: "question" | "answer" = "question";
+  const { success, failure, calls } = await setup(t, (method, params) => {
+    if (method === "collection.get") return { session: collection };
+    if (method === "decks.get") return { id: "4", name: "Another deck" };
+    if (method === "reviewer.get") return active(side, `${side}-token`);
+    if (method === "reviewer.showAnswer") {
+      assert.equal(params.stateToken, "question-token");
+      side = "answer";
+      return { changed: true };
+    }
+    assert.fail(method);
+  });
+  const current = await success("get-reviewer-state");
+  await failure("start-deck-review", /already reviewing/u, { deckName: "Another deck" });
+  assert.ok(!calls.includes("application.navigate"));
+  const answer = await success("show-review-answer", { cardId: 101, reviewToken: current.reviewToken });
+  assert.equal(answer.side, "answer");
+});
+
+test("start-deck-review requires an exact name without navigating to a case-insensitive match", async (t) => {
+  const { failure, calls } = await setup(t, (method) => {
+    if (method === "collection.get") return { session: collection };
+    if (method === "decks.get") return { id: "1", name: "Vocabulary" };
+    assert.fail(method);
+  });
+  await failure("start-deck-review", /exact name/u, { deckName: "vocabulary" });
+  assert.deepEqual(calls, ["collection.get", "decks.get"]);
+});
+
+test("start-deck-review reports no question rather than inventing a card or restarting the deck", async (t) => {
+  const receipt = { operationId: "open-empty", method: "application.navigate", session: collection };
+  const { success, calls } = await setup(t, (method) => {
+    if (method === "collection.get") return { session: collection };
+    if (method === "decks.get") return { id: "1", name: "Empty" };
+    if (method === "reviewer.get") return inactive;
+    if (method === "application.navigate") return receipt;
+    if (method === "operations.get") return { ...receipt, state: "succeeded", result: { changed: true } };
+    assert.fail(method);
+  });
+  assert.deepEqual(await success("start-deck-review", { deckName: "Empty" }), {
+    deck: { id: 1, name: "Empty" }, status: "no-card", reviewer: null,
+  });
+  assert.equal(calls.filter(method => method === "application.navigate").length, 1);
+});
+
+for (const state of [
+  active("question", "another-deck", "103", { id: "3", name: "Vocabulary Extra" }),
+  active("answer", "already-revealed"),
+]) {
+  test(`start-deck-review rejects an unexpected ${state.side} after navigation`, async (t) => {
+    const receipt = { operationId: "open-race", method: "application.navigate", session: collection };
+    let navigated = false;
+    const { failure, calls } = await setup(t, (method) => {
+      if (method === "collection.get") return { session: collection };
+      if (method === "decks.get") return { id: "1", name: "Vocabulary" };
+      if (method === "reviewer.get") return navigated ? state : inactive;
+      if (method === "application.navigate") return receipt;
+      if (method === "operations.get") { navigated = true; return { ...receipt, state: "succeeded", result: { changed: true } }; }
+      assert.fail(method);
+    });
+    await failure("start-deck-review", /reviewer changed.*get-reviewer-state/u, { deckName: "Vocabulary" });
+    assert.equal(calls.filter(method => method === "application.navigate").length, 1);
+  });
+}
+
+test("start-deck-review serializes concurrent starts and never resubmits after a lost operation status", async (t) => {
+  const receipt = { operationId: "unconfirmed", method: "application.navigate", session: collection };
+  const checking = Promise.withResolvers<void>();
+  const proceed = Promise.withResolvers<void>();
+  const { failure, calls } = await setup(t, async (method) => {
+    if (method === "collection.get") return { session: collection };
+    if (method === "decks.get") return { id: "1", name: "Vocabulary" };
+    if (method === "reviewer.get") return inactive;
+    if (method === "application.navigate") return receipt;
+    if (method === "operations.get") {
+      checking.resolve();
+      await proceed.promise;
+      throw new TypeError("disconnected while checking the operation");
+    }
+    assert.fail(method);
+  });
+  const input = { deckName: "Vocabulary" };
+  const first = failure("start-deck-review", /Could not confirm opening.*Check the current reviewer/u, input);
+  try {
+    await checking.promise;
+    await failure("start-deck-review", /in progress/u, input);
+  } finally { proceed.resolve(); }
+  await first;
+  assert.equal(calls.filter(method => method === "application.navigate").length, 1);
+});
 
 test("the Reviewer follows the native question, reveal, rating, and next-card flow", async (t) => {
   let side: "question" | "answer" = "question";
@@ -189,6 +331,7 @@ test("the original answer token is submitted once even when the response is lost
 test("legacy mode fails closed with no GUI control requests", async (t) => {
   const { failure, calls } = await setup(t, (method) => assert.fail(method), "legacy");
   await failure("get-reviewer-state", /requires? ANKI_API_MODE=v1/u);
+  await failure("start-deck-review", /requires? ANKI_API_MODE=v1/u, { deckName: "Vocabulary" });
   assert.deepEqual(calls, []);
 });
 
