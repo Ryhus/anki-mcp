@@ -13,7 +13,7 @@ import { registerStatisticsTools } from "./tools/statistics/register.js";
 export function createServer(): McpServer {
   const server = new McpServer({
     name: "anki-mcp-server",
-    version: "0.1.2",
+    version: "0.1.3",
   });
 
   registerDeckTools(server);
