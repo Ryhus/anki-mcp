@@ -59,9 +59,10 @@ In your MCP client, ask:
 > Anki. Apply a rating only when I choose one, then move to the next card.
 
 The assistant can start a deck by its full name, read the current side, press
-**Show Answer**, and submit one of the ratings Anki offers. Anki controls the
-queue and saves reviews as usual. Say “Stop this review” to return to the
-deck list without rating the current card or undoing previous reviews.
+**Show Answer**, and submit one of the ratings Anki offers. Say “Show the question
+again” to hide the answer without rating the card. Anki controls the queue and
+saves reviews as usual. Say “Stop this review” to return to the deck list
+without rating the current card or undoing previous reviews.
 Keep Anki visible for cards with images, audio, or interactive templates; the
 chat receives plain text, not the review screen. If you advance a card manually,
 have the assistant read the current state again before continuing.

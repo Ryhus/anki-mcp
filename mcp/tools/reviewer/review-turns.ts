@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
-import type { ReviewRating } from "../../../anki-api/v1/anki-v1-reviewer-client.js";
+import type { ReviewRating, ReviewSide } from "../../../anki-api/v1/anki-v1-reviewer-client.js";
 
-export type ReviewSide = "question" | "answer";
 const maxTurns = 128;
 const turnLifetimeMs = 10 * 60 * 1_000;
 
@@ -43,6 +42,11 @@ export class ReviewTurns {
   /** Prevent navigation from overlapping other reviewer mutations. */
   async navigate<T>(run: (invalidateTurns: () => void) => Promise<T>): Promise<T> {
     return this.#exclusive(() => run(() => this.#turns.clear()));
+  }
+
+  /** Do not issue tokens for an old side while a reviewer action is in flight. */
+  async read<T>(run: () => Promise<T>): Promise<T> {
+    return this.#exclusive(run);
   }
 
   async #exclusive<T>(run: () => Promise<T>): Promise<T> {

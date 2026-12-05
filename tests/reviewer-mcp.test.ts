@@ -327,6 +327,92 @@ test("the Reviewer follows the native question, reveal, rating, and next-card fl
   assert.equal(next.side, "question");
 });
 
+test("show-review-question hides the answer and returns a fresh token for the same card", async (t) => {
+  let side: "question" | "answer" = "answer";
+  let reads = 0;
+  const { calls, success, failure } = await setup(t, (method, params) => {
+    if (method === "collection.get") return { session: collection };
+    if (method === "reviewer.get") return active(side, `${side}-${++reads}`);
+    if (method === "reviewer.showQuestion") {
+      assert.deepEqual(params, { stateToken: "answer-1", session: collection }, "send the original Anki token");
+      side = "question";
+      return { changed: true };
+    }
+    if (method === "reviewer.showAnswer") {
+      assert.deepEqual(params, { stateToken: "question-4", session: collection });
+      side = "answer";
+      return { changed: true };
+    }
+    assert.fail(method);
+  });
+  const answer = await success("get-reviewer-state");
+  const alternative = await success("get-reviewer-state");
+  const answerInput = { cardId: 101, reviewToken: answer.reviewToken };
+  await failure("show-review-question", /different card/u, { ...answerInput, cardId: 102 });
+
+  const question = await success("show-review-question", answerInput);
+  assert.equal(question.side, "question");
+  assert.deepEqual(question.card, answer.card);
+  assert.equal(question.text, "Haus & Hof");
+  assert.deepEqual(question.answers, []);
+  assert.notEqual(question.reviewToken, answer.reviewToken);
+  assert.doesNotMatch(JSON.stringify(question), /secret answer|question-4/u);
+  const questionInput = { cardId: 101, reviewToken: question.reviewToken };
+  await failure("show-review-question", /answer-side review token/u, questionInput);
+  const shownAgain = await success("show-review-answer", questionInput);
+  assert.equal(shownAgain.side, "answer");
+  assert.deepEqual(shownAgain.answers, offered);
+  assert.notEqual(shownAgain.reviewToken, answer.reviewToken);
+
+  const afterFlip = calls.length;
+  for (const reviewToken of [answer.reviewToken, alternative.reviewToken]) {
+    await failure("answer-review-card", /stale/u, { cardId: 101, reviewToken, rating: "good" });
+  }
+  assert.equal(calls.length, afterFlip);
+  assert.equal(calls.filter(method => method === "reviewer.showQuestion").length, 1);
+});
+
+test("show-review-question rejects an answer that is no longer visible before sending the change", async (t) => {
+  let state = active("answer", "old-answer");
+  const { calls, success, failure } = await setup(t, (method) => {
+    if (method === "collection.get") return { session: collection };
+    if (method === "reviewer.get") return state;
+    assert.fail(method);
+  });
+  const answer = await success("get-reviewer-state");
+  state = active("question", "manually-returned");
+  await failure("show-review-question", /no longer shows this answer/u, { cardId: 101, reviewToken: answer.reviewToken });
+  assert.deepEqual(calls, ["collection.get", "reviewer.get", "collection.get", "reviewer.get"]);
+});
+
+test("show-review-question blocks overlapping actions and does not replay an unverified transition", async (t) => {
+  const changing = Promise.withResolvers<void>();
+  const proceed = Promise.withResolvers<void>();
+  let changed = false;
+  const { calls, success, failure } = await setup(t, async (method) => {
+    if (method === "collection.get") return { session: collection };
+    if (method === "reviewer.get") return changed ? active("question", "different-question", "102") : active("answer", "old-answer");
+    if (method === "reviewer.showQuestion") {
+      changing.resolve();
+      await proceed.promise;
+      changed = true;
+      return { changed: true };
+    }
+    assert.fail(method);
+  });
+  const answer = await success("get-reviewer-state");
+  const input = { cardId: 101, reviewToken: answer.reviewToken };
+  const attempt = failure("show-review-question", /Could not verify the question side/u, input);
+  try {
+    await changing.promise;
+    await failure("get-reviewer-state", /in progress/u);
+    await failure("answer-review-card", /in progress/u, { ...input, rating: "good" });
+  } finally { proceed.resolve(); }
+  await attempt;
+  await failure("show-review-question", /stale/u, input);
+  assert.equal(calls.filter(method => method === "reviewer.showQuestion").length, 1);
+});
+
 test("inactive and transitioning Reviewer states never return a usable token", async (t) => {
   let state: unknown = inactive;
   const { success } = await setup(t, (method) => {
@@ -395,6 +481,7 @@ test("legacy mode fails closed with no GUI control requests", async (t) => {
   await failure("get-reviewer-state", /requires? ANKI_API_MODE=v1/u);
   await failure("start-deck-review", /requires? ANKI_API_MODE=v1/u, { deckName: "Vocabulary" });
   await failure("end-deck-review", /requires? ANKI_API_MODE=v1/u);
+  await failure("show-review-question", /requires? ANKI_API_MODE=v1/u, { cardId: 101, reviewToken: "7bc37d68-47c6-40bf-828e-54e9637c087d" });
   assert.deepEqual(calls, []);
 });
 

@@ -2,8 +2,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import {
   navigateToDeckBrowser, navigateToReview, openReviewer, readReviewer, recordReviewerRating,
-  requireReviewerV1, resolveReviewDeck, revealReviewerAnswer,
-  type ReviewerState,
+  requireReviewerV1, resolveReviewDeck, showReviewerSide,
+  type ReviewerState, type ReviewSide,
 } from "../../../anki-api/v1/anki-v1-reviewer-client.js";
 import { cardPredictionAnswerSchema, v1CardRatings } from "../../../anki-api/v1/anki-v1-scheduling-client.js";
 import {
@@ -67,7 +67,15 @@ export const getReviewerStateConfig = {
 
 export const showReviewAnswerConfig = {
   title: "Show the current review answer",
-  description: "Reveal the answer in Anki Desktop, like Show Answer. Use the question-side token from start-deck-review or get-reviewer-state after the user responds or asks to reveal. Returns the answer-side token and Anki's available ratings. Does not grade the card. Requires AnkiConnect v1.",
+  description: "Reveal the answer in Anki Desktop, like Show Answer. Use the question-side token from start-deck-review, show-review-question, or get-reviewer-state after the user responds or asks to reveal. Returns the answer-side token and Anki's available ratings. Does not grade the card. Requires AnkiConnect v1.",
+  inputSchema: turnInputSchema,
+  outputSchema: stateOutputSchema,
+  annotations: NON_IDEMPOTENT_ADDITIVE_TOOL_ANNOTATIONS,
+};
+
+export const showReviewQuestionConfig = {
+  title: "Return to the current review question",
+  description: "When the user asks to see the question again, switch the current Anki Desktop card from its visible answer back to its question. Use the answer-side token from show-review-answer or get-reviewer-state. Returns the question and a fresh question-side token; old rating tokens cannot be used. Does not rate the card, undo a rating, or advance to a different card. Requires AnkiConnect v1.",
   inputSchema: turnInputSchema,
   outputSchema: stateOutputSchema,
   annotations: NON_IDEMPOTENT_ADDITIVE_TOOL_ANNOTATIONS,
@@ -168,32 +176,43 @@ export async function endDeckReview(turns: ReviewTurns) {
 }
 
 export async function getReviewerState(turns: ReviewTurns) {
-  const ctx = await openReviewer();
-  return reviewerResult(turns, ctx.session, await readReviewer(ctx));
+  return turns.read(async () => {
+    const ctx = await openReviewer();
+    return reviewerResult(turns, ctx.session, await readReviewer(ctx));
+  });
 }
 
 function checkSession(session: string, expectedSession: string) {
   if (session !== expectedSession) throw new Error("The Anki collection changed. Read the current reviewer state first.");
 }
 
-export async function showReviewAnswer(turns: ReviewTurns, input: z.infer<typeof turnInputSchema>) {
+async function showReviewSide(turns: ReviewTurns, input: z.infer<typeof turnInputSchema>, side: ReviewSide) {
   requireReviewerV1();
-  return turns.act(input, "question", undefined, async (turn) => {
+  const previous = side === "question" ? "answer" : "question";
+  return turns.act(input, previous, undefined, async (turn) => {
     const ctx = await openReviewer();
     checkSession(ctx.session, turn.session);
     const current = await readReviewer(ctx);
-    if (!current.active || current.card.id !== turn.cardId || current.side !== "question") {
-      throw new Error("The reviewer no longer shows this question. Read the current reviewer state first.");
+    if (!current.active || current.card.id !== turn.cardId || current.side !== previous) {
+      throw new Error(`The reviewer no longer shows this ${previous}. Read the current reviewer state first.`);
     }
     // Keep the original token. Using the newest token would allow a stale
     // proposal to act on a card Anki has since rescheduled.
-    await revealReviewerAnswer(ctx, turn.stateToken);
+    await showReviewerSide(ctx, turn.stateToken, side);
     const after = await readReviewer(ctx);
-    if (!after.active || after.card.id !== turn.cardId || after.side !== "answer") {
-      throw new Error("Could not verify the revealed side for this card. Read the current reviewer state before continuing.");
+    if (!after.active || after.card.id !== turn.cardId || after.side !== side) {
+      throw new Error(`Could not verify the ${side} side for this card. Read the current reviewer state before continuing.`);
     }
     return reviewerResult(turns, ctx.session, after);
   });
+}
+
+export function showReviewAnswer(turns: ReviewTurns, input: z.infer<typeof turnInputSchema>) {
+  return showReviewSide(turns, input, "answer");
+}
+
+export function showReviewQuestion(turns: ReviewTurns, input: z.infer<typeof turnInputSchema>) {
+  return showReviewSide(turns, input, "question");
 }
 
 export async function answerReviewCard(turns: ReviewTurns, input: z.infer<typeof ratingInputSchema>) {

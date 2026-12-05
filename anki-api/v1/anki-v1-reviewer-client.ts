@@ -9,7 +9,6 @@ import { cardPredictionAnswerSchema, v1CardRatings } from "./anki-v1-scheduling-
 
 export type ReviewRating = (typeof v1CardRatings)[number];
 const getMethod = "reviewer.get";
-const showMethod = "reviewer.showAnswer";
 const answerMethod = "reviewer.answer";
 const navigateMethod = "application.navigate";
 const stateSchema = z.discriminatedUnion("active", [
@@ -51,6 +50,7 @@ export async function readReviewer(ctx: V1AdapterContext) {
 }
 
 export type ReviewerState = Awaited<ReturnType<typeof readReviewer>>;
+export type ReviewSide = Exclude<ReviewerState["side"], "none">;
 
 /** Resolve the requested deck without fuzzy matches or accidentally creating it. */
 export async function resolveReviewDeck(ctx: V1AdapterContext, name: string) {
@@ -87,9 +87,10 @@ export function navigateToDeckBrowser(ctx: V1AdapterContext) {
   return navigate(ctx, { view: "deckBrowser" });
 }
 
-export async function revealReviewerAnswer(ctx: V1AdapterContext, stateToken: string) {
-  const result = await ctx.request(showMethod, { stateToken }, ackSchema);
-  if (!result.changed) throw invalidAnkiV1Response(showMethod);
+export async function showReviewerSide(ctx: V1AdapterContext, stateToken: string, side: ReviewSide) {
+  const method = side === "question" ? "reviewer.showQuestion" : "reviewer.showAnswer";
+  const result = await ctx.request(method, { stateToken }, ackSchema);
+  if (!result.changed) throw invalidAnkiV1Response(method);
 }
 
 // These admission/validation errors are reported before the reviewer writes.
