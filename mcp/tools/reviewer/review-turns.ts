@@ -40,8 +40,8 @@ export class ReviewTurns {
     });
   }
 
-  /** Serialize navigation with ratings/reveals and invalidate turns only when navigating. */
-  async start<T>(run: (invalidateTurns: () => void) => Promise<T>): Promise<T> {
+  /** Prevent navigation from overlapping other reviewer mutations. */
+  async navigate<T>(run: (invalidateTurns: () => void) => Promise<T>): Promise<T> {
     return this.#exclusive(() => run(() => this.#turns.clear()));
   }
 

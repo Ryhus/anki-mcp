@@ -1,12 +1,14 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import {
-  navigateToReview, openReviewer, readReviewer, recordReviewerRating, requireReviewerV1, resolveReviewDeck, revealReviewerAnswer,
+  navigateToDeckBrowser, navigateToReview, openReviewer, readReviewer, recordReviewerRating,
+  requireReviewerV1, resolveReviewDeck, revealReviewerAnswer,
   type ReviewerState,
 } from "../../../anki-api/v1/anki-v1-reviewer-client.js";
 import { cardPredictionAnswerSchema, v1CardRatings } from "../../../anki-api/v1/anki-v1-scheduling-client.js";
 import {
   NON_IDEMPOTENT_ADDITIVE_TOOL_ANNOTATIONS, NON_IDEMPOTENT_DESTRUCTIVE_TOOL_ANNOTATIONS, READ_ONLY_TOOL_ANNOTATIONS,
+  REVERSIBLE_MUTATION_TOOL_ANNOTATIONS,
 } from "../../utils/tool-annotations.js";
 import { createToolResult } from "../../utils/tool-result.js";
 import { deckIdSchema, deckNameSchema } from "../decks/shared-schemas.js";
@@ -37,7 +39,7 @@ const reviewerReadDelayMs = 150;
 
 export const startDeckReviewConfig = {
   title: "Start reviewing an Anki deck",
-  description: "Start native review of a deck by exact full name, like clicking Study Now. Anki chooses the first available card, including eligible cards in child decks. Returns the question and its review token, or reports that no card appeared. Does not grade, rebuild a filtered deck, or switch an active review; ask the user to exit it first. Requires AnkiConnect v1.",
+  description: "Start native review of a deck by exact full name, like clicking Study Now. Anki chooses the first available card, including eligible cards in child decks. Returns the question and its review token, or reports that no card appeared. Does not grade, rebuild a filtered deck, or switch an active review; ask the user to end it first. Requires AnkiConnect v1.",
   inputSchema: startDeckReviewInputSchema,
   outputSchema: z.object({
     deck: z.object({ id: deckIdSchema, name: z.string() }),
@@ -45,6 +47,14 @@ export const startDeckReviewConfig = {
     reviewer: stateOutputSchema.nullable().describe("First question when verified; null if no review card appeared."),
   }),
   annotations: NON_IDEMPOTENT_ADDITIVE_TOOL_ANNOTATIONS,
+};
+
+export const endDeckReviewConfig = {
+  title: "End the current Anki review",
+  description: "When the user asks to stop studying, leave the current review and return to the deck list in Anki Desktop. Does not rate the current card, undo previous ratings, close Anki, or start a sync. Does nothing if no review card is active. Requires AnkiConnect v1.",
+  inputSchema: z.strictObject({}),
+  outputSchema: z.object({ ended: z.boolean().describe("True if Anki exited review; false if no review card was active.") }),
+  annotations: REVERSIBLE_MUTATION_TOOL_ANNOTATIONS,
 };
 
 export const getReviewerStateConfig = {
@@ -100,13 +110,13 @@ function reviewerResult(turns: ReviewTurns, session: string, state: ReviewerStat
 
 export async function startDeckReview(turns: ReviewTurns, { deckName }: z.infer<typeof startDeckReviewInputSchema>) {
   requireReviewerV1();
-  return turns.start(async (invalidateTurns) => {
+  return turns.navigate(async (invalidateTurns) => {
     const ctx = await openReviewer();
     const deck = await resolveReviewDeck(ctx, deckName);
     // AnkiConnect's navigate method cannot take an expected reviewer state.
     // Check immediately before the single navigation and verify the result.
     if ((await readReviewer(ctx)).active) {
-      throw new Error("Anki is already reviewing a card. Finish or exit the current review in Anki Desktop before starting another deck.");
+      throw new Error("Anki is already reviewing a card. Finish the current review in Anki Desktop, or use end-deck-review if the user asks to stop, before starting another deck.");
     }
     invalidateTurns();
     await navigateToReview(ctx, deck.id);
@@ -131,6 +141,29 @@ export async function startDeckReview(turns: ReviewTurns, { deckName }: z.infer<
     return createToolResult(`Anki opened "${deck.name}", but no question appeared. It may have no cards to study right now. Check Anki or use get-reviewer-state.`, {
       deck, status: "no-card", reviewer: null,
     });
+  });
+}
+
+export async function endDeckReview(turns: ReviewTurns) {
+  requireReviewerV1();
+  return turns.navigate(async (invalidateTurns) => {
+    const ctx = await openReviewer();
+    const before = await readReviewer(ctx);
+    invalidateTurns();
+    if (!before.active) {
+      return createToolResult("No active review card. Anki's window was not changed.", { ended: false });
+    }
+
+    await navigateToDeckBrowser(ctx);
+    const couldNotVerify = "Could not verify that Anki exited review. Check Anki or use get-reviewer-state before trying again.";
+    let after: ReviewerState;
+    try {
+      after = await readReviewer(ctx);
+    } catch (error) {
+      throw new Error(couldNotVerify, { cause: error });
+    }
+    if (after.active) throw new Error(couldNotVerify);
+    return createToolResult("Returned to the Anki deck list without rating the current card. Previous ratings were preserved.", { ended: true });
   });
 }
 

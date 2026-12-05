@@ -64,16 +64,27 @@ export async function resolveReviewDeck(ctx: V1AdapterContext, name: string) {
   throw new Error(`No deck matched the full name "${name}". Use list-decks to find the exact name.`);
 }
 
-/** Enter native review by stable deck ID and wait for the UI operation, not just admission. */
-export async function navigateToReview(ctx: V1AdapterContext, deckId: number) {
+type ReviewerNavigation = { view: "review"; deck: { id: string } } | { view: "deckBrowser" };
+
+/** Wait for the native UI operation, not just admission. Do not retry navigation. */
+async function navigate(ctx: V1AdapterContext, target: ReviewerNavigation) {
   try {
-    const operationId = await acceptV1Operation(ctx, navigateMethod, { view: "review", deck: { id: String(deckId) } });
+    const operationId = await acceptV1Operation(ctx, navigateMethod, target);
     const ack = await waitForV1Operation(ctx, navigateMethod, operationId, ackSchema);
     if (!ack.changed) throw invalidAnkiV1Response(navigateMethod);
   } catch (error) {
     const reason = error instanceof AnkiV1Error ? `${error.message} ` : "";
-    throw new Error(`${reason}Could not confirm opening the deck in Anki. Check the current reviewer state or Anki's window before trying again.`, { cause: error });
+    const action = target.view === "review" ? "opening the deck" : "returning to the deck list";
+    throw new Error(`${reason}Could not confirm ${action} in Anki. Check the current reviewer state or Anki's window before trying again.`, { cause: error });
   }
+}
+
+export function navigateToReview(ctx: V1AdapterContext, deckId: number) {
+  return navigate(ctx, { view: "review", deck: { id: String(deckId) } });
+}
+
+export function navigateToDeckBrowser(ctx: V1AdapterContext) {
+  return navigate(ctx, { view: "deckBrowser" });
 }
 
 export async function revealReviewerAnswer(ctx: V1AdapterContext, stateToken: string) {

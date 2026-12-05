@@ -180,7 +180,7 @@ for (const state of [
   });
 }
 
-test("start-deck-review serializes concurrent starts and never resubmits after a lost operation status", async (t) => {
+test("reviewer navigation cannot overlap and start-deck-review never resubmits after a lost operation status", async (t) => {
   const receipt = { operationId: "unconfirmed", method: "application.navigate", session: collection };
   const checking = Promise.withResolvers<void>();
   const proceed = Promise.withResolvers<void>();
@@ -201,9 +201,71 @@ test("start-deck-review serializes concurrent starts and never resubmits after a
   try {
     await checking.promise;
     await failure("start-deck-review", /in progress/u, input);
+    await failure("end-deck-review", /in progress/u);
   } finally { proceed.resolve(); }
   await first;
   assert.equal(calls.filter(method => method === "application.navigate").length, 1);
+});
+
+test("end-deck-review does nothing to Anki when no review card is active", async (t) => {
+  const { client, calls, success } = await setup(t, (method) => {
+    if (method === "collection.get") return { session: collection };
+    if (method === "reviewer.get") return inactive;
+    assert.fail(method);
+  });
+  const end = (await client.listTools()).tools.find(({ name }) => name === "end-deck-review");
+  assert.equal(end?.annotations?.readOnlyHint, false);
+  assert.equal(end?.annotations?.destructiveHint, false);
+  assert.equal(end?.annotations?.idempotentHint, true);
+  assert.deepEqual(await success("end-deck-review"), { ended: false });
+  assert.deepEqual(calls, ["collection.get", "reviewer.get"]);
+});
+
+test("end-deck-review waits for the deck list, invalidates the old answer token, and does not grade", async (t) => {
+  const receipt = { operationId: "leave-review", method: "application.navigate", session: collection };
+  let polls = 0;
+  let exited = false;
+  const { calls, success, failure } = await setup(t, (method, params) => {
+    if (method === "collection.get") return { session: collection };
+    if (method === "reviewer.get") {
+      assert.deepEqual(params, { session: collection });
+      return exited ? inactive : active("answer", "old-answer");
+    }
+    if (method === "application.navigate") {
+      assert.deepEqual(params, { view: "deckBrowser", session: collection });
+      return receipt;
+    }
+    if (method === "operations.get") {
+      assert.deepEqual(params, { operationId: receipt.operationId });
+      if (polls++ === 0) return { ...receipt, state: "queued" };
+      exited = true;
+      return { ...receipt, state: "succeeded", result: { changed: true } };
+    }
+    assert.fail(method);
+  });
+  const state = await success("get-reviewer-state");
+  assert.deepEqual(await success("end-deck-review"), { ended: true });
+  assert.deepEqual(calls.slice(2), [
+    "collection.get", "reviewer.get", "application.navigate", "operations.get", "operations.get", "reviewer.get",
+  ]);
+  const endCallCount = calls.length;
+  await failure("answer-review-card", /stale/u, { cardId: 101, reviewToken: state.reviewToken, rating: "good" });
+  assert.equal(calls.length, endCallCount);
+  assert.deepEqual(await success("end-deck-review"), { ended: false });
+  assert.deepEqual(calls.slice(endCallCount), ["collection.get", "reviewer.get"]);
+});
+
+test("end-deck-review reports an unverified exit without replaying navigation", async (t) => {
+  const receipt = { operationId: "leave-review", method: "application.navigate", session: collection };
+  const { calls, failure } = await setup(t, (method) => {
+    if (method === "collection.get") return { session: collection };
+    if (method === "reviewer.get") return active("question", "still-active");
+    if (method === "application.navigate") return receipt;
+    if (method === "operations.get") return { ...receipt, state: "succeeded", result: { changed: true } };
+    assert.fail(method);
+  });
+  await failure("end-deck-review", /Could not verify.*get-reviewer-state/u);
+  assert.deepEqual(calls, ["collection.get", "reviewer.get", "application.navigate", "operations.get", "reviewer.get"]);
 });
 
 test("the Reviewer follows the native question, reveal, rating, and next-card flow", async (t) => {
@@ -332,6 +394,7 @@ test("legacy mode fails closed with no GUI control requests", async (t) => {
   const { failure, calls } = await setup(t, (method) => assert.fail(method), "legacy");
   await failure("get-reviewer-state", /requires? ANKI_API_MODE=v1/u);
   await failure("start-deck-review", /requires? ANKI_API_MODE=v1/u, { deckName: "Vocabulary" });
+  await failure("end-deck-review", /requires? ANKI_API_MODE=v1/u);
   assert.deepEqual(calls, []);
 });
 
