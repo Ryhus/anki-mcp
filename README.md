@@ -50,6 +50,20 @@ an exact published version, for example `@0.1.0`.
 - “Show me the front and back HTML of this card without changing it.”
 - “Preview an export of my German deck without review history.”
 
+## Study with your assistant
+
+With `ANKI_API_MODE=v1` and compatible AnkiConnect, open a deck in Anki Desktop
+and click **Study Now**. In your MCP client, ask:
+
+> Quiz me on the current Anki card. Wait for my answer, then reveal it in
+> Anki. Apply a rating only when I choose one, then move to the next card.
+
+The assistant can read the current side, press **Show Answer**, and submit one
+of the ratings Anki offers. Anki controls the queue and saves reviews as usual.
+Keep Anki visible for cards with images, audio, or interactive templates; the
+chat receives plain text, not the review screen. If you advance a card manually,
+have the assistant read the current state again before continuing.
+
 ## Settings
 
 - `ANKI_API_MODE=v1` enables the full tool set with a compatible AnkiConnect
